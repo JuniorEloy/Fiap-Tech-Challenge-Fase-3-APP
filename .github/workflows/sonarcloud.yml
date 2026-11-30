@@ -16,7 +16,6 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          # Histórico completo necessário para o SonarCloud analisar blame e código novo
           fetch-depth: 0
 
       - name: Install uv
@@ -31,12 +30,12 @@ jobs:
         run: uv sync --locked --all-extras --dev
 
       - name: Run tests with coverage
-        run: uv run pytest --cov=src --cov-report=xml
+        env:
+          APP_ENV: test
+        run: uv run pytest --cov=app --cov-report=xml --junitxml=report.xml
 
-      - name: SonarQube Scan
+      - name: SonarCloud Scan
         uses: SonarSource/sonarqube-scan-action@v5
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        with:
-          args: >
-            -Dsonar.python.coverage.reportPaths=coverage.xml
+          SONAR_TOKEN: ${{ secrets.SONAR_ACCESS_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
