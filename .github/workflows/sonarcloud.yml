@@ -95,9 +95,6 @@ jobs:
       # 8. Análise SonarCloud
       # Não executa com token indisponível em PRs de forks.
       - name: Análise SonarCloud
-        if: >-
-          github.event_name != 'pull_request' ||
-          github.event.pull_request.head.repo.full_name == github.repository
         uses: SonarSource/sonarqube-scan-action@v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_ACCESS_TOKEN }}
