@@ -27,7 +27,6 @@ share/python-wheels/
 MANIFEST
 .env.prod
 .env.test
-sonar-project.properties
 .coverage*
 coverage.xml
 report.xml
