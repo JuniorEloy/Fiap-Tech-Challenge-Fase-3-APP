@@ -1,5 +1,5 @@
 
-name: CI Pipeline & Quality Gate
+name: CI/CD - SonarCloud, Terraform e ECR
 
 on:
   push:
@@ -10,11 +10,19 @@ on:
     branches:
       - main
 
+env:
+  AWS_REGION: us-east-1
+  S3_STATE_BUCKET: amzn-s3-terraform-backend-891377298098-us-east-1-an
+  ECR_REPOSITORY: oficina-api
+
 permissions:
   contents: read
   pull-requests: read
 
 jobs:
+  # ------------------------------------------------------------------
+  # 1. ANÁLISE DE CÓDIGO (SONARCLOUD)
+  # ------------------------------------------------------------------
   test-and-sonar:
     name: Tests & SonarCloud
     runs-on: ubuntu-latest
@@ -102,3 +110,89 @@ jobs:
           args: >
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
+
+# ------------------------------------------------------------------
+  # 2. INFRAESTRUTURA (TERRAFORM) - RODA SÓ SE HOUVER MUDANÇA EM infra/
+  # ------------------------------------------------------------------
+  terraform-infra:
+    name: Terraform Apply (ECR)
+    needs: test-and-sonar
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./infra/ecr
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Verificar alterações na pasta infra/
+        uses: dorny/paths-filter@v3
+        id: changes
+        with:
+          filters: |
+            infra:
+              - 'infra/**'
+
+      - name: Configurar credenciais AWS (Academy Lab)
+        if: steps.changes.outputs.infra == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform CLI
+        if: steps.changes.outputs.infra == 'true'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Garantir Bucket S3 de State (para reinício do Lab)
+        if: steps.changes.outputs.infra == 'true'
+        run: |
+          aws s3api head-bucket --bucket ${{ env.S3_STATE_BUCKET }} 2>/dev/null || \
+          aws s3 mb s3://${{ env.S3_STATE_BUCKET }} --region ${{ env.AWS_REGION }}
+
+      - name: Terraform Init, Plan e Apply
+        if: steps.changes.outputs.infra == 'true'
+        run: |
+          terraform init
+          terraform plan -out=tfplan
+          terraform apply -auto-approve tfplan
+
+  # ------------------------------------------------------------------
+  # 3. BUILD DO DOCKERFILE E PUSH PARA O ECR
+  # ------------------------------------------------------------------
+  build-push-ecr:
+    name: Build e Push Docker para ECR
+    needs: [test-and-sonar, terraform-infra]
+    # Roda se o SonarCloud passou E o Terraform passou (ou foi pulado sem erro)
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciais AWS (Academy Lab)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login no Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, Tag e Push da imagem Docker
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG -t $ECR_REGISTRY/$ECR_REPOSITORY:latest .
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
