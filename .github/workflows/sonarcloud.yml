@@ -120,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: ./infra/ecr
+        working-directory: ./infra
 
     steps:
       - name: Checkout do código

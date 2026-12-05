@@ -2,7 +2,6 @@ provider "aws" {
   region = var.aws_region
 }
 
-
 resource "aws_ecr_repository" "api" {
   name                 = var.repository_name # "oficina-api"
   image_tag_mutability = "MUTABLE"
