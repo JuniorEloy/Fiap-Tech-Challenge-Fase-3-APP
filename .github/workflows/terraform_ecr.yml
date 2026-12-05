@@ -1,0 +1,47 @@
+name: Terraform Infra ECR
+
+on:
+  workflow_run:
+    workflows: CI Pipeline & Quality Gate
+      - completed
+    branches:
+      - main
+
+jobs:
+  terraform-apply:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./infra/ecr
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciais AWS (Academy Lab)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Setup Terraform CLI
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Garantir que o Bucket S3 de State existe (para reinício do Lab)
+        run: |
+          aws s3api head-bucket --bucket amzn-s3-terraform-backend-891377298098-us-east-1-an 2>/dev/null || \
+          aws s3 mb s3://amzn-s3-terraform-backend-891377298098-us-east-1-an --region us-east-1
+
+      - name: Terraform Init
+        run: terraform init
+
+      - name: Terraform Plan
+        run: terraform plan -out=tfplan
+
+      - name: Terraform Apply
+        run: terraform apply -auto-approve tfplan

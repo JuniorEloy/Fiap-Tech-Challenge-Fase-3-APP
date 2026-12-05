@@ -2,6 +2,6 @@ terraform {
   backend "s3" {
     bucket = "amzn-s3-terraform-backend-891377298098-us-east-1-an"
     key    = "tfconfig-ecr/terraform.tfstate"
-    region = var.aws_region
+    region = "us-east-1"
   }
 }
