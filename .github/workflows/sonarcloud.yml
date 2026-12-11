@@ -171,6 +171,8 @@ jobs:
     # Roda se o SonarCloud passou E o Terraform passou (ou foi pulado sem erro)
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
+    outputs:
+      image_uri: ${{ steps.build-image.outputs.image_uri }}
 
     steps:
       - name: Checkout do código
@@ -189,6 +191,7 @@ jobs:
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Build, Tag e Push da imagem Docker
+        id: build-image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
@@ -196,3 +199,81 @@ jobs:
           docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG -t $ECR_REGISTRY/$ECR_REPOSITORY:latest .
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
+          echo "image_uri=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+  # ------------------------------------------------------------------
+  # 4. DEPLOY NO CLUSTER KUBERNETES (EKS)
+  # ------------------------------------------------------------------
+  deploy-eks:
+    name: Deploy no Amazon EKS
+    needs: build-push-ecr
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciais AWS (Academy Lab)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Conectar ao Cluster EKS (via SSM Parameter Store)
+        run: |
+          CLUSTER_NAME=$(aws ssm get-parameter \
+            --name "/mecanicar/eks/cluster_name" \
+            --query "Parameter.Value" \
+            --output text)
+
+          aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name "$CLUSTER_NAME"
+
+      - name: Buscar variáveis (SSM + Secrets Manager) e criar Secret no K8S
+        run: |
+          DB_PASS=$(aws secretsmanager get-secret-value \
+            --secret-id "mecanicar/database/password" \
+            --query SecretString \
+            --output text)
+
+          PROD_SECRET_KEY=$(aws ssm get-parameter \
+            --name "/mecanicar/jwt/secret_key" \
+            --with-decryption \
+            --query "Parameter.Value" \
+            --output text)
+
+          DB_HOST=$(aws ssm get-parameter --name "/mecanicar/database/host" --query "Parameter.Value" --output text)
+          DB_PORT=$(aws ssm get-parameter --name "/mecanicar/database/port" --query "Parameter.Value" --output text)
+          DB_NAME=$(aws ssm get-parameter --name "/mecanicar/database/name" --query "Parameter.Value" --output text)
+          DB_USER=$(aws ssm get-parameter --name "/mecanicar/database/user" --query "Parameter.Value" --output text)
+
+          DATABASE_URL="postgresql://${DB_USER}:${DB_PASS}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
+
+          kubectl create secret generic oficina-api-secrets \
+            --from-literal=POSTGRES_USER="$DB_USER" \
+            --from-literal=POSTGRES_PASSWORD="$DB_PASS" \
+            --from-literal=POSTGRES_DB="$DB_NAME" \
+            --from-literal=DATABASE_HOST="$DB_HOST" \
+            --from-literal=DATABASE_PORT="$DB_PORT" \
+            --from-literal=DATABASE_URL="$DATABASE_URL" \
+            --from-literal=IS_PRODUCTION="True" \
+            --from-literal=APP_ENV="production" \
+            --from-literal=SECRET_KEY="$PROD_SECRET_KEY" \
+            --from-literal=ALGORITHM="HS256" \
+            --from-literal=JWT_ISSUER="oficina-api" \
+            --from-literal=JWT_AUDIENCE="oficina-web" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+
+      - name: Aplicar manifestos Kubernetes e atualizar imagem
+        run: |
+          kubectl apply -f k8s/
+          kubectl set image deployment/oficina-api api=${{ needs.build-push-ecr.outputs.image_uri }}
+          kubectl rollout status deployment/oficina-api --timeout=180s
+
+      - name: Verificar Pods e URL do Load Balancer
+        run: |
+          kubectl get pods
+          kubectl get svc oficina-api-service
