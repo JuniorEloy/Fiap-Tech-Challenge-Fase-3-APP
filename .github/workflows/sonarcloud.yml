@@ -65,19 +65,19 @@ jobs:
     steps:
       # 1. Checkout do código
       - name: Checkout do Código
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
       # 2. Configuração do Python
       - name: Configurar Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
       # 3. Instalação do uv
       - name: Instalar uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
 
@@ -124,7 +124,7 @@ jobs:
 
     steps:
       - name: Checkout do código
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Verificar alterações na pasta infra/
         uses: dorny/paths-filter@v3
@@ -176,7 +176,7 @@ jobs:
 
     steps:
       - name: Checkout do código
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Configurar credenciais AWS (Academy Lab)
         uses: aws-actions/configure-aws-credentials@v4
@@ -212,7 +212,7 @@ jobs:
 
     steps:
       - name: Checkout do código
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Configurar credenciais AWS (Academy Lab)
         uses: aws-actions/configure-aws-credentials@v4
@@ -266,12 +266,22 @@ jobs:
             --from-literal=JWT_AUDIENCE="oficina-web" \
             --dry-run=client -o yaml | kubectl apply -f -
 
-
       - name: Aplicar manifestos Kubernetes e atualizar imagem
         run: |
           kubectl apply -f k8s/
           kubectl set image deployment/oficina-api api=${{ needs.build-push-ecr.outputs.image_uri }}
-          kubectl rollout status deployment/oficina-api --timeout=180s
+          kubectl rollout status deployment/oficina-api --timeout=240s
+
+      - name: Diagnóstico de falha no Rollout
+        if: failure()
+        run: |
+          echo "=== STATUS DOS PODS ==="
+          kubectl get pods -o wide
+          echo "=== DESCRIÇÃO DOS PODS ==="
+          kubectl describe pods -l app=oficina-api
+          echo "=== LOGS DOS PODS ==="
+          kubectl logs -l app=oficina-api --tail=100 --all-containers=true || true
+
 
       - name: Verificar Pods e URL do Load Balancer
         run: |
