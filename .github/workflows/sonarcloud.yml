@@ -127,7 +127,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Configurar credenciais AWS (Academy Lab)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -167,7 +167,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Configurar credenciais AWS (Academy Lab)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -203,7 +203,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Configurar credenciais AWS (Academy Lab)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -254,6 +254,30 @@ jobs:
             --from-literal=JWT_AUDIENCE="oficina-web" \
             --dry-run=client -o yaml | kubectl apply -f -
 
+      - name: Executar Migrações Alembic no Cluster (Job efêmero)
+        run: |
+          kubectl delete pod alembic-migration --ignore-not-found=true
+
+          kubectl run alembic-migration \
+            --image=${{ needs.build-push-ecr.outputs.image_uri }} \
+            --restart=Never \
+            --rm \
+            --attach \
+            --overrides='{
+              "spec": {
+                "containers": [{
+                  "name": "alembic-migration",
+                  "image": "${{ needs.build-push-ecr.outputs.image_uri }}",
+                  "command": ["alembic", "upgrade", "head"],
+                  "envFrom": [{
+                    "secretRef": {
+                      "name": "oficina-api-secrets"
+                    }
+                  }]
+                }]
+              }
+            }'
+
       - name: Aplicar manifestos Kubernetes e atualizar imagem
         run: |
           kubectl apply -f k8s/
@@ -269,7 +293,6 @@ jobs:
           kubectl describe pods -l app=oficina-api
           echo "=== LOGS DOS PODS ==="
           kubectl logs -l app=oficina-api --tail=100 --all-containers=true || true
-
 
       - name: Verificar Pods e URL do Load Balancer
         run: |
