@@ -41,7 +41,6 @@ COPY --from=builder /app/app /app/app
 
 COPY --chown=app:app alembic ./alembic
 COPY --chown=app:app alembic.ini .
-COPY --chmod=755 --chown=app:app docker/entrypoint.sh .
 
 USER app
 
