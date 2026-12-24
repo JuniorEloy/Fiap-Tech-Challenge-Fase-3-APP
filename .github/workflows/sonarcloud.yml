@@ -1,11 +1,9 @@
-
-name: CI/CD - SonarCloud, Terraform e ECR
+name: CI/CD - SonarCloud, Terraform, ECR e EKS
 
 on:
   push:
     branches:
       - main
-
   pull_request:
     branches:
       - main
@@ -34,10 +32,8 @@ jobs:
           POSTGRES_DB: fiap_test
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-
         ports:
           - 5433:5432
-
         options: >-
           --health-cmd "pg_isready -U postgres -d fiap_test"
           --health-interval 10s
@@ -47,61 +43,48 @@ jobs:
     env:
       APP_ENV: test
       IS_PRODUCTION: "false"
-
       DATABASE_HOST: localhost
       DATABASE_PORT: 5433
-
       POSTGRES_DB: fiap_test
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-
       DATABASE_URL: postgresql://postgres:postgres@localhost:5433/fiap_test
-
       SECRET_KEY: ${{ secrets.TEST_SECRET_KEY }}
       ALGORITHM: HS256
       JWT_ISSUER: oficina-api
       JWT_AUDIENCE: oficina-web
 
     steps:
-      # 1. Checkout do código
       - name: Checkout do Código
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      # 2. Configuração do Python
       - name: Configurar Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      # 3. Instalação do uv
       - name: Instalar uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
 
-      # 4. Instalação das dependências
       - name: Instalar Dependências
         run: uv sync --locked
 
-      # 5. Executar migrations
       - name: Executar Migrações Alembic
         run: uv run alembic upgrade head
 
-      # 6. Popular banco de dados
       - name: Popular Banco de Dados (Seed)
         run: uv run python app/scripts/seed.py
 
-      # 7. Executar testes e gerar relatórios
       - name: Executar Testes e Coverage
         run: |
           uv run coverage run -m pytest --junitxml=report.xml
           uv run coverage xml -o coverage.xml
           uv run coverage report
 
-      # 8. Análise SonarCloud
-      # Não executa com token indisponível em PRs de forks.
       - name: Análise SonarCloud
         uses: SonarSource/sonarqube-scan-action@v8.5.1
         env:
@@ -111,8 +94,8 @@ jobs:
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
 
-# ------------------------------------------------------------------
-  # 2. INFRAESTRUTURA (TERRAFORM) - RODA SÓ SE HOUVER MUDANÇA EM infra/
+  # ------------------------------------------------------------------
+  # 2. INFRAESTRUTURA (TERRAFORM) - ECR E PARÂMETROS
   # ------------------------------------------------------------------
   terraform-infra:
     name: Terraform Apply (ECR)
@@ -126,7 +109,16 @@ jobs:
       - name: Checkout do código
         uses: actions/checkout@v6
 
+      - name: Verificar alterações na pasta infra/
+        uses: dorny/paths-filter@v3
+        id: changes
+        with:
+          filters: |
+            infra:
+              - 'infra/**'
+
       - name: Configurar credenciais AWS (Academy Lab)
+        if: steps.changes.outputs.infra == 'true'
         uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -135,16 +127,19 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Setup Terraform CLI
+        if: steps.changes.outputs.infra == 'true'
         uses: hashicorp/setup-terraform@v4
         with:
           terraform_wrapper: false
 
       - name: Garantir Bucket S3 de State (para reinício do Lab)
+        if: steps.changes.outputs.infra == 'true'
         run: |
           aws s3api head-bucket --bucket ${{ env.S3_STATE_BUCKET }} 2>/dev/null || \
           aws s3 mb s3://${{ env.S3_STATE_BUCKET }} --region ${{ env.AWS_REGION }}
 
       - name: Terraform Init, Plan e Apply
+        if: steps.changes.outputs.infra == 'true'
         run: |
           terraform init
           terraform plan -out=tfplan
@@ -156,8 +151,7 @@ jobs:
   build-push-ecr:
     name: Build e Push Docker para ECR
     needs: [test-and-sonar, terraform-infra]
-    # Roda se o SonarCloud passou E o Terraform passou (ou foi pulado sem erro)
-    if: ${{ !failure() && !cancelled() }}
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     outputs:
       image_uri: ${{ steps.build-image.outputs.image_uri }}
@@ -284,6 +278,19 @@ jobs:
           kubectl set image deployment/oficina-api api=${{ needs.build-push-ecr.outputs.image_uri }}
           kubectl rollout status deployment/oficina-api --timeout=240s
 
+      - name: Publicar URL atual do EKS no SSM Parameter Store
+        run: |
+          NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="ExternalIP")].address}')
+          NODE_PORT=$(kubectl get svc oficina-api-service -o jsonpath='{.spec.ports[0].nodePort}')
+          BACKEND_URL="http://${NODE_IP}:${NODE_PORT}"
+
+          echo "Publicando ${BACKEND_URL} em /mecanicar/eks/backend_url..."
+          aws ssm put-parameter \
+            --name "/mecanicar/eks/backend_url" \
+            --type "String" \
+            --value "$BACKEND_URL" \
+            --overwrite
+
       - name: Diagnóstico de falha no Rollout
         if: failure()
         run: |
@@ -294,7 +301,7 @@ jobs:
           echo "=== LOGS DOS PODS ==="
           kubectl logs -l app=oficina-api --tail=100 --all-containers=true || true
 
-      - name: Verificar Pods e URL do Load Balancer
+      - name: Verificar Pods e URL do Service
         run: |
           kubectl get pods
           kubectl get svc oficina-api-service
