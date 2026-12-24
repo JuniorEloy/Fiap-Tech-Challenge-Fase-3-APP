@@ -140,6 +140,8 @@ jobs:
 
       - name: Terraform Init, Plan e Apply
         if: steps.changes.outputs.infra == 'true'
+        env:
+          TF_VAR_jwt_secret_key: ${{ secrets.JWT_SECRET_KEY }}
         run: |
           terraform init
           terraform plan -out=tfplan

@@ -9,3 +9,9 @@ variable "repository_name" {
   description = "Nome do repositório no ECR"
   default     = "oficina-api"
 }
+
+variable "jwt_secret_key" {
+  type        = string
+  description = "Chave secreta JWT compartilhada"
+  sensitive   = true
+}
