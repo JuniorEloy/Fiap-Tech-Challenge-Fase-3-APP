@@ -282,16 +282,12 @@ jobs:
 
       - name: Publicar URL atual do EKS no SSM Parameter Store
         run: |
-          NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="ExternalIP")].address}')
-          NODE_PORT=$(kubectl get svc oficina-api-service -o jsonpath='{.spec.ports[0].nodePort}')
-          BACKEND_URL="http://${NODE_IP}:${NODE_PORT}"
-
-          echo "Publicando ${BACKEND_URL} em /mecanicar/eks/backend_url..."
-          aws ssm put-parameter \
-            --name "/mecanicar/eks/backend_url" \
-            --type "String" \
-            --value "$BACKEND_URL" \
-            --overwrite
+          for i in $(seq 1 18); do
+            LB_HOST=$(kubectl get svc oficina-api-service -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+            [[ -n "$LB_HOST" ]] && break
+            sleep 5
+          done
+          aws ssm put-parameter --name "/mecanicar/eks/backend_url" --value "http://${LB_HOST}" --type String --overwrite
 
       - name: Diagnóstico de falha no Rollout
         if: failure()
